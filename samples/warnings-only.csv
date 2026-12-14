@@ -1,0 +1,5 @@
+id,type,created,amount,fee,net,currency,payout_id,charge_id,description,status
+ch_1101,charge,2026-12-01 10:00:00,100.00,6.50,93.50,usd,po_2101,,International order 2042,available
+po_2101,payout,2026-12-03 00:00:00,-93.50,0.00,-93.50,usd,po_2101,,Payout to bank,paid
+re_3101,refund,2026-12-06 09:30:00,-10.00,0.00,-10.00,usd,,ch_1101,Refund after payout,available
+dp_6101,dispute,2026-12-07 12:00:00,-5.00,0.00,-5.00,usd,,ch_1101,Dispute opened,available

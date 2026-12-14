@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stripe-payout-doctor"
+version = "1.0.0"
+description = "Offline auditor for a Stripe payout reconciliation CSV export: net mismatches, payout totals, duplicate ids, oversized refunds, unmatched disputes, fee rate outliers and rows stuck in the balance"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+
+[project.scripts]
+stripe-payout-doctor = "stripe_payout_doctor:main_entry"
+
+[tool.setuptools]
+py-modules = ["stripe_payout_doctor"]

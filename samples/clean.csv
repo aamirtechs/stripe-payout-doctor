@@ -1,0 +1,9 @@
+id,type,created,amount,fee,net,currency,payout_id,charge_id,description,status
+ch_1001,charge,2026-12-01 09:15:00,100.00,3.20,96.80,usd,po_2001,,Order 1042,available
+ch_1002,charge,2026-12-01 11:40:00,50.00,1.75,48.25,usd,po_2001,,Order 1043,available
+re_3001,refund,2026-12-02 08:05:00,-20.00,-0.58,-19.42,usd,po_2001,ch_1001,Partial refund order 1042,available
+po_2001,payout,2026-12-03 00:00:00,-125.63,0.00,-125.63,usd,po_2001,,Payout to bank,paid
+ch_1003,charge,2026-12-04 14:22:00,200.00,6.10,193.90,usd,po_2002,,Order 1044,available
+adj_4001,adjustment,2026-12-04 16:00:00,15.00,0.00,15.00,usd,po_2002,ch_1003,Dispute won funds returned,available
+fee_5001,stripe_fee,2026-12-04 16:05:00,-2.00,0.00,-2.00,usd,po_2002,ch_1003,Radar fee,available
+po_2002,payout,2026-12-05 00:00:00,-206.90,0.00,-206.90,usd,po_2002,,Payout to bank,paid

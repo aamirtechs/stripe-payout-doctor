@@ -1,0 +1,1581 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stripe Payout Doctor - AamirTechs</title>
+<style>
+:root{--navy:#0b1f3a;--gold:#d4a72c;--bg:#f6f8fb;--ink:#1c2733;--muted:#5b6b7c;--line:#d9e1ea}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--navy);color:#fff;padding:28px 20px;border-bottom:4px solid var(--gold)}
+header .wrap{max-width:880px;margin:0 auto}
+header h1{margin:0 0 6px;font-size:1.6rem}
+header p{margin:0;color:#c8d4e4}
+main{max-width:880px;margin:24px auto;padding:0 20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:0 1px 3px rgba(11,31,58,.08)}
+label{display:block;font-weight:600;margin:14px 0 6px}
+.card>label:first-child{margin-top:0}
+textarea{width:100%;min-height:180px;padding:10px;border:1px solid var(--line);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem}
+input[type=text],input[type=number],select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:.95rem;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:4px}
+.grid label{margin:0 0 6px}
+.checks{display:flex;flex-wrap:wrap;gap:16px;margin-top:10px}
+.checks label{margin:0;font-weight:400}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+button{background:var(--navy);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:.95rem;cursor:pointer}
+button.alt{background:#fff;color:var(--navy);border:1px solid var(--navy)}
+button.gold{background:var(--gold);color:#0b1f3a;font-weight:600}
+pre{background:#0b1f3a;color:#eef3f9;border-radius:8px;padding:16px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;min-height:60px;font-size:.85rem}
+footer{max-width:880px;margin:0 auto 32px;padding:0 20px;color:var(--muted);font-size:.9rem}
+footer a{color:var(--navy)}
+.hint{color:var(--muted);font-size:.85rem;margin-top:6px;font-weight:400}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>Stripe Payout Doctor</h1><p>Audit a Stripe payout reconciliation or balance transaction CSV export offline: net mismatches, payout totals that do not equal the sum of their rows, duplicate ids, oversized refunds, unmatched disputes, fee rate outliers, negative payouts, currency mixing and rows stuck in the balance.</p></div></header>
+<main><div class="card">
+<label for="file">Input CSV file</label>
+<input type="file" id="file" accept=".csv,text/csv">
+<label for="input">Or paste the Stripe payout CSV</label>
+<textarea id="input" spellcheck="false" placeholder="Paste a Stripe payout or balance transaction CSV here, or load the sample."></textarea>
+<label>Options</label>
+<div class="grid">
+<div><label for="opt-format">Output <span class="hint">(--format)</span></label><select id="opt-format"><option value="text">Text</option><option value="json">JSON</option><option value="csv">CSV</option></select></div>
+<div><label for="opt-amount-unit">Amount unit <span class="hint">(--amount-unit)</span></label><select id="opt-amount-unit"><option value="auto">Auto</option><option value="cents">Cents</option><option value="dollars">Dollars</option></select></div>
+<div><label for="opt-currency">Expected currency <span class="hint">(--currency)</span></label><input type="text" id="opt-currency" placeholder="usd"></div>
+<div><label for="opt-min-fee-rate">Fee rate threshold % <span class="hint">(--min-fee-rate)</span></label><input type="text" id="opt-min-fee-rate" value="5"></div>
+<div><label for="opt-tolerance">Tolerance cents <span class="hint">(--tolerance-cents)</span></label><input type="text" id="opt-tolerance" value="1"></div>
+<div><label for="opt-max">Max examples <span class="hint">(--max-examples)</span></label><input type="number" id="opt-max" step="1" value="3"></div>
+</div>
+<div class="checks">
+<label><input type="checkbox" id="opt-verbose"> Verbose</label>
+</div>
+<div class="row"><button class="gold" id="run" type="button">Run check</button><button class="alt" id="sample" type="button">Load sample</button><button class="alt" id="download" type="button">Download report</button></div>
+<label for="out">Report</label>
+<pre id="out">Your report will appear here.</pre>
+</div></main>
+<footer>
+<p>Built by AamirTechs. <a href="https://aamirtechs.github.io/">All tools</a> | <a href="https://github.com/aamirtechs/stripe-payout-doctor">Source</a></p>
+<p>Privacy: this tool runs 100% in your browser, nothing is uploaded.</p>
+</footer>
+<script id="core">
+// Pure logic port of stripe_payout_doctor.py. No DOM access in this block.
+var PY_WS_CLASS = "\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+var PY_STRIP_RE = new RegExp("^[" + PY_WS_CLASS + "]+|[" + PY_WS_CLASS + "]+$", "g");
+var PY_SPACE_RE = new RegExp("[" + PY_WS_CLASS + "]");
+function pyStrip(s) { return String(s).replace(PY_STRIP_RE, ""); }
+function cpLen(s) { return Array.from(String(s)).length; }
+function cmpPyStr(a, b) {
+  var aa = Array.from(String(a)), bb = Array.from(String(b));
+  var n = Math.min(aa.length, bb.length);
+  for (var i = 0; i < n; i++) {
+    var ca = aa[i].codePointAt(0), cb = bb[i].codePointAt(0);
+    if (ca !== cb) return ca < cb ? -1 : 1;
+  }
+  return aa.length === bb.length ? 0 : (aa.length < bb.length ? -1 : 1);
+}
+var NON_PRINTABLE_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\p{Zs}]/u;
+function hexPad(cp, w) { var h = cp.toString(16); while (h.length < w) h = "0" + h; return h; }
+function pyRepr(s) {
+  s = String(s);
+  var quote = "'";
+  if (s.indexOf("'") >= 0 && s.indexOf('"') < 0) quote = '"';
+  var out = quote;
+  for (const ch of s) {
+    var cp = ch.codePointAt(0);
+    if (ch === quote || ch === "\\") out += "\\" + ch;
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (cp === 0x20 || !NON_PRINTABLE_RE.test(ch)) out += ch;
+    else if (cp < 0x100) out += "\\x" + hexPad(cp, 2);
+    else if (cp < 0x10000) out += "\\u" + hexPad(cp, 4);
+    else out += "\\U" + hexPad(cp, 8);
+  }
+  return out + quote;
+}
+// CSV parsing with CPython csv module semantics for a comma delimiter.
+function parseCsvRows(text) {
+  var rows = [], row = [], field = "";
+  var state = 0, skipLF = false, touched = false;
+  function endField() { row.push(field); field = ""; }
+  function endRow() {
+    if (!touched && row.length === 0 && field === "") rows.push([]);
+    else { endField(); rows.push(row); }
+    row = []; touched = false;
+  }
+  for (var i = 0; i < text.length; i++) {
+    var ch = text[i];
+    if (skipLF) { skipLF = false; if (ch === "\n") continue; }
+    if (state === 2) {
+      if (ch === '"') state = 3; else field += ch;
+      continue;
+    }
+    if (state === 3) {
+      if (ch === '"') { field += '"'; state = 2; continue; }
+      state = 1;
+    }
+    if (ch === ",") { endField(); state = 0; touched = true; continue; }
+    if (ch === "\r" || ch === "\n") {
+      endRow(); state = 0;
+      if (ch === "\r") skipLF = true;
+      continue;
+    }
+    if (state === 0 && ch === '"') { state = 2; touched = true; continue; }
+    field += ch; state = 1; touched = true;
+  }
+  if (state !== 0 || row.length > 0 || field !== "") endRow();
+  return rows;
+}
+function pyJsonEscape(s) {
+  var out = '"';
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i), ch = s[i];
+    if (ch === '"') out += '\\"';
+    else if (ch === "\\") out += "\\\\";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\b") out += "\\b";
+    else if (ch === "\f") out += "\\f";
+    else if (c < 0x20 || c > 0x7e) {
+      var hex = c.toString(16);
+      while (hex.length < 4) hex = "0" + hex;
+      out += "\\u" + hex;
+    } else out += ch;
+  }
+  return out + '"';
+}
+function pyJson(value, ind) {
+  var pad = " ".repeat(ind), pad2 = " ".repeat(ind + 2);
+  if (value === null || value === undefined) return "null";
+  if (value === true) return "true";
+  if (value === false) return "false";
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") return pyJsonEscape(value);
+  if (Array.isArray(value)) {
+    if (!value.length) return "[]";
+    return "[\n" + value.map(function (item) {
+      return pad2 + pyJson(item, ind + 2);
+    }).join(",\n") + "\n" + pad + "]";
+  }
+  var keys = Object.keys(value);
+  if (!keys.length) return "{}";
+  return "{\n" + keys.map(function (k) {
+    return pad2 + pyJsonEscape(k) + ": " + pyJson(value[k], ind + 2);
+  }).join(",\n") + "\n" + pad + "}";
+}
+// Unicode decimal digit blocks: [first code point, value of first].
+var ND_BLOCKS = [[48, 0], [1632, 0], [1776, 0], [1984, 0], [2406, 0], [2534, 0], [2662, 0], [2790, 0], [2918, 0], [3046, 0], [3174, 0], [3302, 0], [3430, 0], [3558, 0], [3664, 0], [3792, 0], [3872, 0], [4160, 0], [4240, 0], [6112, 0], [6160, 0], [6470, 0], [6608, 0], [6784, 0], [6800, 0], [6992, 0], [7088, 0], [7232, 0], [7248, 0], [42528, 0], [43216, 0], [43264, 0], [43472, 0], [43504, 0], [43600, 0], [44016, 0], [65296, 0], [66720, 0], [68912, 0], [69734, 0], [69872, 0], [69942, 0], [70096, 0], [70384, 0], [70736, 0], [70864, 0], [71248, 0], [71360, 0], [71472, 0], [71904, 0], [72016, 0], [72784, 0], [73040, 0], [73120, 0], [73552, 0], [92768, 0], [92864, 0], [93008, 0], [120782, 0], [120792, 0], [120802, 0], [120812, 0], [120822, 0], [123200, 0], [123632, 0], [124144, 0], [125264, 0], [130032, 0]];
+function digitValue(ch) {
+  var cp = ch.codePointAt(0);
+  for (var i = 0; i < ND_BLOCKS.length; i++) {
+    if (cp >= ND_BLOCKS[i][0] && cp < ND_BLOCKS[i][0] + 10) return cp - ND_BLOCKS[i][0];
+  }
+  return null;
+}
+function normalizeDigitsWs(s) {
+  var out = "";
+  for (const ch of String(s)) {
+    var v = digitValue(ch);
+    if (v !== null) out += String(v);
+    else if (PY_SPACE_RE.test(ch)) out += " ";
+    else out += ch;
+  }
+  return out;
+}
+function UsageError(message) { var e = new Error(message); e.isUsageError = true; return e; }
+
+// Decimal subset: {neg, coeff: BigInt, exp} or
+// {special: "inf"|"nan"|"snan", neg, payload}. Arithmetic follows the
+// Python default context: precision 28, ROUND_HALF_EVEN.
+function decZero(exp, neg) { return { neg: !!neg, coeff: 0n, exp: exp || 0 }; }
+function decIsZero(d) { return !d.special && d.coeff === 0n; }
+function decAdjusted(d) {
+  if (decIsZero(d)) return d.exp;
+  return d.exp + d.coeff.toString().length - 1;
+}
+function parseDecimalPy(text) {
+  var t = normalizeDigitsWs(pyStrip(String(text))).replace(/_/g, "");
+  var m = /^([+-]?)(inf(?:inity)?|(s?)nan(\d*))$/i.exec(t);
+  if (m) {
+    if (m[3] !== undefined) {
+      return { special: m[3] ? "snan" : "nan", neg: m[1] === "-",
+               payload: m[4] || "" };
+    }
+    return { special: "inf", neg: m[1] === "-" };
+  }
+  m = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(t);
+  if (!m) return null;
+  var intPart = m[2] || "";
+  var fracPart = m[3] !== undefined ? m[3] : (m[4] || "");
+  var coeffStr = (intPart + fracPart).replace(/^0+/, "");
+  var expPart = 0;
+  if (m[5]) {
+    expPart = parseInt(m[5], 10);
+    if (expPart > 1000000000) expPart = 1000000000;
+    if (expPart < -1000000000) expPart = -1000000000;
+  }
+  return { neg: m[1] === "-",
+           coeff: coeffStr === "" ? 0n : BigInt(coeffStr),
+           exp: expPart - fracPart.length };
+}
+function decNormalize28(neg, coeff, exp) {
+  if (coeff === 0n) return { neg: neg, coeff: 0n, exp: exp };
+  var digits = coeff.toString();
+  if (digits.length <= 28) return { neg: neg, coeff: coeff, exp: exp };
+  var drop = digits.length - 28;
+  var kept = BigInt(digits.slice(0, 28));
+  var dropped = digits.slice(28);
+  var half = "5" + "0".repeat(drop - 1);
+  if (dropped > half || (dropped === half && kept % 2n === 1n)) kept += 1n;
+  exp += drop;
+  if (kept.toString().length > 28) { kept = kept / 10n; exp += 1; }
+  return { neg: neg, coeff: kept, exp: exp };
+}
+function decWithLowerExponent(d, desiredExp) {
+  // Value of d at a lower exponent under precision 28, expanding the
+  // coefficient with trailing zeros up to 28 significant digits.
+  var digits = d.coeff.toString().length;
+  var diff = d.exp - desiredExp;
+  if (digits + diff <= 28) {
+    return { neg: d.neg, coeff: d.coeff * (10n ** BigInt(diff)),
+             exp: desiredExp };
+  }
+  if (digits < 28) {
+    return { neg: d.neg,
+             coeff: d.coeff * (10n ** BigInt(28 - digits)),
+             exp: d.exp - (28 - digits) };
+  }
+  return decNormalize28(d.neg, d.coeff, d.exp);
+}
+function decNeg(d) {
+  if (d.special) return { special: d.special, neg: !d.neg,
+                          payload: d.payload || "" };
+  return { neg: !d.neg, coeff: d.coeff, exp: d.exp };
+}
+function decAbs(d) {
+  if (d.special) return { special: d.special, neg: false,
+                          payload: d.payload || "" };
+  return { neg: false, coeff: d.coeff, exp: d.exp };
+}
+function decAdd(a, b) {
+  if (a.special === "snan" || b.special === "snan")
+    throw new Error("InvalidOperation");
+  if (a.special === "nan" || b.special === "nan")
+    return { special: "nan", neg: false, payload: "" };
+  if (a.special === "inf" || b.special === "inf") {
+    if (a.special === "inf" && b.special === "inf" && a.neg !== b.neg)
+      return { special: "nan", neg: false, payload: "" };
+    var inf = a.special === "inf" ? a : b;
+    return { special: "inf", neg: inf.neg };
+  }
+  if (decIsZero(a) && decIsZero(b)) {
+    return decZero(Math.min(a.exp, b.exp), a.neg && b.neg);
+  }
+  if (decIsZero(a)) {
+    return a.exp < b.exp ? decWithLowerExponent(b, a.exp)
+                         : decNormalize28(b.neg, b.coeff, b.exp);
+  }
+  if (decIsZero(b)) {
+    return b.exp < a.exp ? decWithLowerExponent(a, b.exp)
+                         : decNormalize28(a.neg, a.coeff, a.exp);
+  }
+  var adjDiff = decAdjusted(a) - decAdjusted(b);
+  if (adjDiff > 35) return decWithLowerExponent(a, Math.min(a.exp, b.exp));
+  if (adjDiff < -35) return decWithLowerExponent(b, Math.min(a.exp, b.exp));
+  var exp = Math.min(a.exp, b.exp);
+  var va = a.coeff * (10n ** BigInt(a.exp - exp));
+  var vb = b.coeff * (10n ** BigInt(b.exp - exp));
+  var sum = (a.neg ? -va : va) + (b.neg ? -vb : vb);
+  if (sum === 0n) return decZero(exp, false);
+  return decNormalize28(sum < 0n, sum < 0n ? -sum : sum, exp);
+}
+function decSub(a, b) { return decAdd(a, decNeg(b)); }
+function decMul100(a) {
+  if (a.special) return a;
+  return decNormalize28(a.neg, a.coeff * 100n, a.exp);
+}
+function decCmp(a, b) {
+  if (a.special === "nan" || a.special === "snan" ||
+      b.special === "nan" || b.special === "snan")
+    throw new Error("InvalidOperation");
+  if (a.special === "inf" || b.special === "inf") {
+    if (a.special === "inf" && b.special === "inf")
+      return a.neg === b.neg ? 0 : (a.neg ? -1 : 1);
+    if (a.special === "inf") return a.neg ? -1 : 1;
+    return b.neg ? 1 : -1;
+  }
+  var sa = decIsZero(a) ? 0 : (a.neg ? -1 : 1);
+  var sb = decIsZero(b) ? 0 : (b.neg ? -1 : 1);
+  if (sa !== sb) return sa < sb ? -1 : 1;
+  if (sa === 0) return 0;
+  var aa = decAdjusted(a), ab = decAdjusted(b);
+  var cmp;
+  if (aa !== ab) cmp = aa < ab ? -1 : 1;
+  else {
+    var ca = a.coeff.toString(), cb = b.coeff.toString();
+    var n = Math.max(ca.length, cb.length);
+    ca = ca.padEnd(n, "0"); cb = cb.padEnd(n, "0");
+    cmp = ca === cb ? 0 : (ca < cb ? -1 : 1);
+  }
+  return sa < 0 ? -cmp : cmp;
+}
+function decDiv28(a, b) {
+  // a / b rounded to 28 significant digits, half even. b is nonzero
+  // at every call site in this tool.
+  if (decIsZero(a)) return decZero(a.exp - b.exp, a.neg !== b.neg);
+  var neg = a.neg !== b.neg;
+  var num = a.coeff, den = b.coeff;
+  var baseExp = a.exp - b.exp;
+  var scale = 28 - (num.toString().length - den.toString().length);
+  var q = 0n;
+  for (var tries = 0; tries < 6; tries++) {
+    var bigNum, bigDen;
+    if (scale >= 0) { bigNum = num * (10n ** BigInt(scale)); bigDen = den; }
+    else { bigNum = num; bigDen = den * (10n ** BigInt(-scale)); }
+    q = bigNum / bigDen;
+    var r = bigNum % bigDen;
+    var twice = r * 2n;
+    if (twice > bigDen || (twice === bigDen && q % 2n === 1n)) q += 1n;
+    var dl = q.toString().length;
+    if (dl === 28) break;
+    if (dl === 29 && q === 10n ** 28n) { q = q / 10n; scale -= 1; break; }
+    scale += 28 - dl;
+  }
+  return { neg: neg, coeff: q, exp: baseExp - scale };
+}
+function decQuantize(a, targetExp) {
+  if (a.special) throw new Error("InvalidOperation");
+  if (decIsZero(a)) return decZero(targetExp, a.neg);
+  var digits = a.coeff.toString();
+  var coeff;
+  if (a.exp >= targetExp) {
+    var shift = a.exp - targetExp;
+    if (digits.length + shift > 28) throw new Error("InvalidOperation");
+    coeff = a.coeff * (10n ** BigInt(shift));
+  } else {
+    var drop = targetExp - a.exp;
+    if (drop > digits.length) {
+      coeff = 0n;
+    } else if (drop === digits.length) {
+      var first = digits.charAt(0);
+      var rest = digits.slice(1);
+      var restNonZero = /[1-9]/.test(rest);
+      coeff = (first > "5" || (first === "5" && restNonZero)) ? 1n : 0n;
+    } else {
+      var kept = BigInt(digits.slice(0, digits.length - drop));
+      var dropped = digits.slice(digits.length - drop);
+      var half = "5" + "0".repeat(drop - 1);
+      if (dropped > half || (dropped === half && kept % 2n === 1n))
+        kept += 1n;
+      coeff = kept;
+    }
+    if (coeff.toString().length > 28) throw new Error("InvalidOperation");
+  }
+  return { neg: a.neg, coeff: coeff, exp: targetExp };
+}
+function decFormatF(d) {
+  if (d.special === "inf") return (d.neg ? "-" : "") + "Infinity";
+  if (d.special === "nan")
+    return (d.neg ? "-" : "") + "NaN" + (d.payload || "");
+  if (d.special === "snan")
+    return (d.neg ? "-" : "") + "sNaN" + (d.payload || "");
+  var digits = d.coeff.toString();
+  var sign = d.neg ? "-" : "";
+  if (d.exp >= 0) return sign + digits + "0".repeat(d.exp);
+  var point = digits.length + d.exp;
+  if (point > 0)
+    return sign + digits.slice(0, point) + "." + digits.slice(point);
+  return sign + "0." + "0".repeat(-point) + digits;
+}
+function decOrZero(v) {
+  // Python: value or Decimal(0), so None and any zero become Decimal(0).
+  return (v === null || v === undefined || decIsZero(v)) ? decZero(0) : v;
+}
+function sumDec(values, start) {
+  var acc, i;
+  if (start === undefined) {
+    if (!values.length) return decZero(0);
+    acc = values[0]; i = 1;
+  } else {
+    acc = start; i = 0;
+  }
+  for (; i < values.length; i++) acc = decAdd(acc, values[i]);
+  return acc;
+}
+
+var VERSION = "1.0.0";
+var FIELD_HEADERS = [
+  ["id", ["id", "transaction id", "balance transaction id", "txn id"]],
+  ["type", ["type", "transaction type", "reporting category"]],
+  ["created", ["created", "created (utc)", "created date", "date",
+               "effective at", "automatic payout effective at"]],
+  ["amount", ["amount", "gross", "gross amount"]],
+  ["fee", ["fee", "fees", "stripe fee"]],
+  ["net", ["net", "net amount"]],
+  ["currency", ["currency"]],
+  ["payout_id", ["payout_id", "payout id", "payout",
+                 "automatic payout id", "payout reference"]],
+  ["payout_currency", ["payout_currency", "payout currency"]],
+  ["charge_id", ["charge_id", "charge id", "charge", "source",
+                 "source id", "original charge"]],
+  ["description", ["description"]],
+  ["status", ["status"]]
+];
+var REQUIRED_FIELDS = ["id", "type", "amount", "fee", "net", "currency"];
+var TYPE_GROUPS = {
+  charge: "charge", payment: "charge",
+  refund: "refund", payment_refund: "refund",
+  dispute: "dispute",
+  fee: "fee", stripe_fee: "fee", tax_fee: "fee",
+  payout: "payout",
+  adjustment: "adjustment"
+};
+var OTHER_KNOWN_TYPES = {};
+["application_fee", "application_fee_refund", "transfer",
+ "payout_failure", "payout_cancel", "topup", "topup_reversal",
+ "charge_failure", "payment_failure_refund", "reserve_transaction",
+ "contribution", "anticipation_repayment"].forEach(function (t) {
+  OTHER_KNOWN_TYPES[t] = true;
+});
+var KNOWN_STATUSES = {};
+["available", "pending", "paid", "in_transit", "failed", "canceled",
+ "cancelled", "succeeded", "complete", "completed", "requires_action",
+ "processing"].forEach(function (t) { KNOWN_STATUSES[t] = true; });
+var ZERO_DECIMAL_CURRENCIES = {};
+["BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF",
+ "UGX", "VND", "VUV", "XAF", "XOF", "XPF"].forEach(function (t) {
+  ZERO_DECIMAL_CURRENCIES[t] = true;
+});
+var CURRENCY_RE = /^[A-Za-z]{3}$/;
+
+function gv(row, field) {
+  var v = row[field];
+  return v === undefined || v === null ? "" : v;
+}
+function parseMoney(raw) {
+  var text = pyStrip(raw || "");
+  if (text === "") return [null, null];
+  if (text.charAt(0) === "(" && text.charAt(text.length - 1) === ")")
+    text = "-" + pyStrip(text.slice(1, -1));
+  if (/[^0-9.,\-+ ]/.test(text)) return [null, "currency_symbol"];
+  if (text.indexOf(",") >= 0 && text.indexOf(".") >= 0)
+    return [null, "thousands_separator"];
+  if (text.indexOf(",") >= 0) return [null, "comma_decimal"];
+  var value = parseDecimalPy(text.replace(/ /g, ""));
+  if (value === null || value.special) return [null, "not_a_number"];
+  return [value, null];
+}
+function detectAmountUnit(rows, requested) {
+  if (requested === "cents" || requested === "dollars")
+    return [requested, "flag"];
+  for (var i = 0; i < rows.length; i++) {
+    var fields = ["amount", "fee", "net"];
+    for (var j = 0; j < fields.length; j++) {
+      if (gv(rows[i], fields[j]).indexOf(".") >= 0)
+        return ["dollars", "auto: decimal points present"];
+    }
+  }
+  return ["cents", "auto: all amounts are whole numbers"];
+}
+function toMinor(value, unit, currency) {
+  if (value === null) return null;
+  if (unit === "dollars" && !ZERO_DECIMAL_CURRENCIES[currency])
+    return decMul100(value);
+  return value;
+}
+function moneyStr(minor, currency) {
+  if (minor === null || minor === undefined) return "";
+  if (currency === undefined) currency = "USD";
+  if (ZERO_DECIMAL_CURRENCIES[currency])
+    return decFormatF(decQuantize(minor, 0));
+  var divided = decNormalize28(minor.neg, minor.coeff, minor.exp - 2);
+  return decFormatF(decQuantize(divided, -2));
+}
+var MONTH_NAMES = {
+  jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3,
+  apr: 4, april: 4, may: 5, jun: 6, june: 6, jul: 7, july: 7,
+  aug: 8, august: 8, sep: 9, september: 9, oct: 10, october: 10,
+  nov: 11, november: 11, dec: 12, december: 12
+};
+function validDateParts(y, m, d, hh, mm, ss) {
+  if (y < 1 || y > 9999 || m < 1 || m > 12 || d < 1) return false;
+  var leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  var dim = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (d > dim[m - 1]) return false;
+  if (hh !== undefined && (hh > 23 || mm > 59 || ss > 59)) return false;
+  return true;
+}
+function monthKey(y, m) {
+  // Python strftime("%Y-%m") on this platform does not zero pad the year.
+  return String(y) + "-" + (m < 10 ? "0" : "") + m;
+}
+function parseCreated(raw) {
+  // Returns a "YYYY-MM" style month key (year unpadded, as strftime
+  // writes it) or null. Only the month is used downstream.
+  var text = pyStrip(raw || "");
+  if (!text) return null;
+  if (/^\d{10}(\.\d+)?$/.test(text)) {
+    var seconds = parseFloat(text);
+    var days = Math.floor(seconds / 86400);
+    var z = days + 719468;
+    var era = Math.floor(z / 146097);
+    var doe = z - era * 146097;
+    var yoe = Math.floor((doe - Math.floor(doe / 1460) +
+      Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+    var y = yoe + era * 400;
+    var doy = doe - (365 * yoe + Math.floor(yoe / 4) -
+                     Math.floor(yoe / 100));
+    var mp = Math.floor((5 * doy + 2) / 153);
+    var month = mp < 10 ? mp + 3 : mp - 9;
+    if (month <= 2) y += 1;
+    return monthKey(y, month);
+  }
+  var cleaned = pyStrip(text.split("T").join(" ").split("Z").join(""));
+  cleaned = cleaned.replace(
+    new RegExp("[" + PY_WS_CLASS + "]+[+-]\\p{Nd}{2}:?\\p{Nd}{2}$", "u"),
+    "");
+  var WS = "[" + PY_WS_CLASS + "]+";
+  var m;
+  m = new RegExp("^(\\d{4})-(\\d{1,2})-(\\d{1,2})" + WS +
+                 "(\\d{1,2}):(\\d{1,2}):(\\d{1,2})$").exec(cleaned);
+  if (m) {
+    return validDateParts(+m[1], +m[2], +m[3], +m[4], +m[5], +m[6])
+      ? monthKey(+m[1], +m[2]) : null;
+  }
+  m = new RegExp("^(\\d{4})-(\\d{1,2})-(\\d{1,2})" + WS +
+                 "(\\d{1,2}):(\\d{1,2})$").exec(cleaned);
+  if (m) {
+    return validDateParts(+m[1], +m[2], +m[3], +m[4], +m[5], 0)
+      ? monthKey(+m[1], +m[2]) : null;
+  }
+  m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(cleaned);
+  if (m) {
+    return validDateParts(+m[1], +m[2], +m[3])
+      ? monthKey(+m[1], +m[2]) : null;
+  }
+  m = new RegExp("^(\\d{1,2})/(\\d{1,2})/(\\d{4})" + WS +
+                 "(\\d{1,2}):(\\d{1,2})$").exec(cleaned);
+  if (m) {
+    return validDateParts(+m[3], +m[1], +m[2], +m[4], +m[5], 0)
+      ? monthKey(+m[3], +m[1]) : null;
+  }
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(cleaned);
+  if (m) {
+    if (validDateParts(+m[3], +m[1], +m[2]))
+      return monthKey(+m[3], +m[1]);
+    if (validDateParts(+m[3], +m[2], +m[1]))
+      return monthKey(+m[3], +m[2]);
+    return null;
+  }
+  m = new RegExp("^([A-Za-z]+)" + WS + "(\\d{1,2})," + WS +
+                 "(\\d{4})$").exec(cleaned);
+  if (m) {
+    var mon = MONTH_NAMES[m[1].toLowerCase()];
+    if (mon && validDateParts(+m[3], mon, +m[2]))
+      return monthKey(+m[3], mon);
+    return null;
+  }
+  m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(cleaned);
+  if (m) {
+    return validDateParts(+m[1], +m[2], +m[3])
+      ? monthKey(+m[1], +m[2]) : null;
+  }
+  return null;
+}
+function canonicalType(raw) {
+  var text = pyStrip(raw || "").toLowerCase()
+    .split(" ").join("_").split("-").join("_");
+  if (Object.prototype.hasOwnProperty.call(TYPE_GROUPS, text))
+    return TYPE_GROUPS[text];
+  if (OTHER_KNOWN_TYPES[text]) return "other";
+  return null;
+}
+function txnLabel(row) {
+  var txnId = pyStrip(gv(row, "id"));
+  return txnId ? txnId : "(row " + row._row + ")";
+}
+function prepare(rows, opts) {
+  var detected = detectAmountUnit(rows, opts.amount_unit);
+  var unit = detected[0], source = detected[1];
+  rows.forEach(function (r) {
+    var currency = pyStrip(gv(r, "currency")).toUpperCase();
+    r._currency = currency;
+    r._type = canonicalType(gv(r, "type"));
+    ["amount", "fee", "net"].forEach(function (field) {
+      var parsed = parseMoney(gv(r, field));
+      r["_" + field + "_err"] = parsed[1];
+      r["_" + field] = toMinor(parsed[0], unit, currency);
+    });
+    r._created_month = parseCreated(gv(r, "created"));
+  });
+  return [unit, source];
+}
+
+function audit(rows, opts) {
+  var tol = opts.tolerance_cents;
+  var findings = [];
+  function add(sev, code, row, txn, msg, fix) {
+    findings.push({ severity: sev, code: code, row: row,
+                    transaction: txn, message: msg, fix: fix });
+  }
+  var prepared = prepare(rows, opts);
+  rows.forEach(function (r) {
+    r._unit = prepared[0];
+    r._unit_source = prepared[1];
+  });
+  var expectedCurrency = pyStrip(opts.currency || "").toUpperCase() || null;
+
+  var payoutRows = new Map();
+  rows.forEach(function (r) {
+    if (r._type === "payout") {
+      var key = pyStrip(gv(r, "payout_id")) || pyStrip(gv(r, "id"));
+      r._payout_key = key;
+      if (!payoutRows.has(key)) payoutRows.set(key, []);
+      payoutRows.get(key).push(r);
+    }
+  });
+  var payoutCurrency = new Map();
+  payoutRows.forEach(function (group, key) {
+    var first = group[0];
+    var declared = pyStrip(gv(first, "payout_currency")).toUpperCase();
+    payoutCurrency.set(key, declared || first._currency);
+  });
+
+  var seenIds = new Map();
+  var charges = new Map();
+  rows.forEach(function (r) {
+    if (r._type === "charge") {
+      var txnId = pyStrip(gv(r, "id"));
+      if (txnId && !charges.has(txnId)) charges.set(txnId, r);
+    }
+  });
+
+  rows.forEach(function (r) {
+    var row = r._row;
+    var label = txnLabel(r);
+    var txnId = pyStrip(gv(r, "id"));
+    var rawType = pyStrip(gv(r, "type"));
+    var currency = r._currency;
+    var payoutId = pyStrip(gv(r, "payout_id"));
+    var chargeId = pyStrip(gv(r, "charge_id"));
+    var amount = r._amount, fee = r._fee, net = r._net;
+
+    if (r._extra_cells) {
+      add("error", "bad_row", row, label,
+          "Row has " + r._extra_cells + " more cell(s) than the header; an " +
+          "unquoted comma has shifted the columns",
+          "Quote fields that contain commas, for example " +
+          "the Description column, and re-export.");
+    }
+
+    if (!txnId) {
+      add("error", "missing_id", row, label,
+          "Transaction has no id",
+          "Without the id this row cannot be matched to " +
+          "Stripe or deduplicated; re-export with the id " +
+          "column.");
+    } else if (seenIds.has(txnId)) {
+      var first = seenIds.get(txnId);
+      add("error", "duplicate_id", row, label,
+          "Transaction id " + txnId + " already appears on row " +
+          first._row + "; counting both double counts the money",
+          "Keep one copy. If two exports were merged, " +
+          "deduplicate on id before reconciling.");
+      var amountDiffers = (amount === null) !== (first._amount === null) ||
+        (amount !== null && first._amount !== null &&
+         decCmp(amount, first._amount) !== 0);
+      if (amountDiffers || r._type !== first._type ||
+          currency !== first._currency) {
+        add("error", "duplicate_id_conflict", row, label,
+            "Duplicate id " + txnId + " disagrees with row " +
+            first._row + " on type, amount or currency (" + rawType +
+            " " + moneyStr(amount, currency) + " " + currency +
+            " versus " + pyStrip(gv(first, "type")) + " " +
+            moneyStr(first._amount, first._currency) + " " +
+            first._currency + "), so one copy is stale or edited",
+            "Trust neither copy until the row is checked " +
+            "against Stripe; a changed amount on the " +
+            "same id is how edits hide.");
+      }
+    } else {
+      seenIds.set(txnId, r);
+    }
+
+    if (!rawType) {
+      add("error", "missing_type", row, label,
+          "Transaction has no type",
+          "The type decides how the row is booked; " +
+          "re-export with the type column filled.");
+    } else if (r._type === null) {
+      add("warning", "unknown_type", row, label,
+          "Type " + pyRepr(rawType) + " is not a Stripe balance " +
+          "transaction type this tool knows",
+          "Check for a renamed or mistyped type. New " +
+          "Stripe types are safe to ignore once confirmed.");
+    }
+
+    if (!currency) {
+      add("error", "missing_currency", row, label,
+          "Transaction has no currency",
+          "Amounts without a currency cannot be booked; " +
+          "re-export with the currency column.");
+    } else if (!CURRENCY_RE.test(currency)) {
+      add("warning", "invalid_currency", row, label,
+          "Currency " + pyRepr(pyStrip(gv(r, "currency"))) +
+          " is not a three letter code",
+          "Use the ISO code Stripe writes, for example " +
+          "usd or eur.");
+    }
+    if (expectedCurrency && currency && currency !== expectedCurrency) {
+      add("error", "currency_mismatch", row, label,
+          "Row currency " + currency + " differs from the expected " +
+          "payout currency " + expectedCurrency,
+          "Either the row was converted before payout " +
+          "and the conversion is missing from the file, " +
+          "or it belongs to a different payout account.");
+    }
+
+    [["amount", "missing_amount"], ["net", "missing_net"]]
+    .forEach(function (pair) {
+      var field = pair[0];
+      var cap = field.charAt(0).toUpperCase() + field.slice(1);
+      if (r["_" + field + "_err"]) {
+        add("error", "invalid_" + field, row, label,
+            cap + " " + pyRepr(pyStrip(gv(r, field))) +
+            " is not a plain number (" +
+            r["_" + field + "_err"].replace(/_/g, " ") + ")",
+            "Export raw numbers with no currency symbol, " +
+            "thousands separator or comma decimal.");
+      } else if (r["_" + field] === null) {
+        add("error", pair[1], row, label,
+            "Transaction has no " + field,
+            "A row with no " + field + " cannot be reconciled; " +
+            "re-export the full balance transactions.");
+      }
+    });
+    if (r._fee_err) {
+      add("error", "invalid_fee", row, label,
+          "Fee " + pyRepr(pyStrip(gv(r, "fee"))) +
+          " is not a plain number (" + r._fee_err.replace(/_/g, " ") + ")",
+          "Export raw numbers with no currency symbol, " +
+          "thousands separator or comma decimal.");
+    } else if (fee === null) {
+      add("warning", "missing_fee", row, label,
+          "Fee is blank, so net cannot be checked against " +
+          "amount minus fee",
+          "Write 0 for a genuinely free transaction; a " +
+          "blank fee hides whether a fee was charged.");
+    }
+
+    if (amount !== null && fee !== null && net !== null) {
+      var expectedNet = decSub(amount, fee);
+      if (decCmp(decAbs(decSub(net, expectedNet)), tol) > 0) {
+        add("error", "net_mismatch", row, label,
+            "Net " + moneyStr(net, currency) + " does not equal amount " +
+            moneyStr(amount, currency) + " minus fee " +
+            moneyStr(fee, currency) + " (expected " +
+            moneyStr(expectedNet, currency) + ", off by " +
+            moneyStr(decSub(net, expectedNet), currency) + ")",
+            "One of the three numbers was edited or the " +
+            "fee sign is flipped. A returned refund fee " +
+            "is negative, so net is amount minus a " +
+            "negative fee.");
+      }
+    }
+
+    if (amount !== null) {
+      var amountPositive = !amount.neg && !decIsZero(amount);
+      var amountNonPositive = amount.neg || decIsZero(amount);
+      if (r._type === "charge" && amountNonPositive) {
+        add("warning", "charge_nonpositive", row, label,
+            "Charge amount " + moneyStr(amount, currency) +
+            " is not positive",
+            "A charge should add money. A negative " +
+            "charge row is usually a refund or dispute " +
+            "with the wrong type.");
+      }
+      if (r._type === "refund" && amountPositive) {
+        add("warning", "refund_positive", row, label,
+            "Refund amount " + moneyStr(amount, currency) + " is positive",
+            "Refunds leave the balance and are negative " +
+            "in Stripe exports; check the sign before " +
+            "booking it as income.");
+      }
+      if (r._type === "dispute" && amountPositive) {
+        add("warning", "dispute_positive", row, label,
+            "Dispute amount " + moneyStr(amount, currency) +
+            " is positive",
+            "A dispute withdrawal is negative. A won " +
+            "dispute comes back as a positive adjustment, " +
+            "so check the type.");
+      }
+      if (r._type === "fee" && amountPositive) {
+        add("warning", "fee_row_positive", row, label,
+            "Fee row amount " + moneyStr(amount, currency) +
+            " is positive",
+            "A standalone fee leaves the balance and " +
+            "should be negative; check the sign.");
+      }
+    }
+
+    if (r._type === "charge" && amount !== null && fee !== null &&
+        !amount.neg && !decIsZero(amount) &&
+        !fee.neg && !decIsZero(fee)) {
+      var rate = decDiv28(decMul100(fee), amount);
+      if (decCmp(rate, opts.min_fee_rate) > 0) {
+        add("warning", "high_fee_rate", row, label,
+            "Fee " + moneyStr(fee, currency) + " on a " +
+            moneyStr(amount, currency) + " charge is " +
+            decFormatF(decQuantize(rate, -2)) + " percent, above " +
+            "the " + decFormatF(opts.min_fee_rate) + " percent threshold",
+            "International cards and currency conversion " +
+            "push the rate up. Confirm the card country " +
+            "and settlement currency before accepting it.");
+      }
+      if (decCmp(fee, amount) > 0) {
+        add("warning", "fee_exceeds_amount", row, label,
+            "Fee " + moneyStr(fee, currency) +
+            " is larger than the charge amount " +
+            moneyStr(amount, currency) + ", so the charge nets negative",
+            "Micro charges can do this, but check the " +
+            "amount was not typed in the wrong unit.");
+      }
+    }
+
+    if (opts.has_payout_column && !payoutId) {
+      if (r._type === "refund") {
+        add("warning", "unassigned_refund", row, label,
+            "Refund has no payout assignment, so it is " +
+            "still sitting in the balance",
+            "It will reduce a future payout. Book it " +
+            "against the balance, not against a deposit " +
+            "that already landed.");
+      }
+      if (r._type === "dispute") {
+        add("warning", "unassigned_dispute", row, label,
+            "Dispute has no payout assignment, so it is " +
+            "still sitting in the balance",
+            "It will reduce a future payout. Book it " +
+            "against the balance, not against a deposit " +
+            "that already landed.");
+      }
+    }
+
+    if (payoutId && payoutCurrency.has(payoutId) && currency &&
+        currency !== payoutCurrency.get(payoutId) &&
+        currency !== expectedCurrency) {
+      if (!(expectedCurrency &&
+            payoutCurrency.get(payoutId) === expectedCurrency)) {
+        add("error", "currency_mismatch", row, label,
+            "Row currency " + currency + " differs from payout " +
+            payoutId + " currency " + payoutCurrency.get(payoutId),
+            "Stripe converts before payout, so a row " +
+            "in another currency means the conversion " +
+            "row is missing or the payout id is wrong.");
+      }
+    }
+
+    if (r._type === "fee" && opts.has_charge_column) {
+      if (!chargeId) {
+        add("warning", "fee_without_parent", row, label,
+            "Fee row has no parent charge reference",
+            "Link the fee to its charge so the cost can " +
+            "be matched to the sale it belongs to.");
+      } else if (!charges.has(chargeId)) {
+        add("warning", "fee_without_parent", row, label,
+            "Fee row points at charge " + chargeId + ", which is not " +
+            "in this file",
+            "The charge may sit in an earlier export. " +
+            "Confirm it exists before booking the fee " +
+            "on its own.");
+      }
+    }
+
+    if (opts.has_created_column) {
+      if (!pyStrip(gv(r, "created"))) {
+        add("warning", "missing_created", row, label,
+            "Transaction has no created date",
+            "Without a date the row drops out of the " +
+            "per month summary a bookkeeper needs.");
+      } else if (r._created_month === null) {
+        add("warning", "invalid_created", row, label,
+            "Created value " + pyRepr(pyStrip(gv(r, "created"))) +
+            " is not a date this tool can read",
+            "Export ISO dates or epoch seconds so the " +
+            "row lands in the right month.");
+      }
+    }
+    if (opts.has_status_column) {
+      var status = pyStrip(gv(r, "status")).toLowerCase();
+      if (status && !KNOWN_STATUSES[status]) {
+        add("warning", "unknown_status", row, label,
+            "Status " + pyRepr(pyStrip(gv(r, "status"))) +
+            " is not a status this tool knows",
+            "Check for a renamed status. Failed or " +
+            "canceled payouts need attention, pending " +
+            "rows are not yet in the bank.");
+      }
+      if (r._type === "payout" &&
+          (status === "failed" || status === "canceled" ||
+           status === "cancelled")) {
+        add("warning", "payout_not_paid", row, label,
+            "Payout status is " + status + ", so this money did not " +
+            "reach the bank",
+            "Do not book it as a deposit. Find the " +
+            "replacement payout Stripe created.");
+      }
+    }
+  });
+
+  payoutRows.forEach(function (group, key) {
+    group.slice(1).forEach(function (extra) {
+      add("error", "multiple_payout_rows", extra._row, txnLabel(extra),
+          "Payout " + key + " has more than one payout row (first " +
+          "on row " + group[0]._row + ")",
+          "One payout is one deposit. A second payout " +
+          "row double counts the deposit.");
+    });
+  });
+
+  var assigned = new Map();
+  rows.forEach(function (r) {
+    var payoutId = pyStrip(gv(r, "payout_id"));
+    if (payoutId && r._type !== "payout") {
+      if (!assigned.has(payoutId)) assigned.set(payoutId, []);
+      assigned.get(payoutId).push(r);
+    }
+  });
+  payoutRows.forEach(function (group, key) {
+    var payout = group[0];
+    if (payout._net === null) return;
+    var deposit = decNeg(payout._net);
+    var members = assigned.get(key) || [];
+    var memberNet = sumDec(members.map(function (m) {
+      return decOrZero(m._net);
+    }), decZero(0));
+    if (decCmp(deposit, decNeg(tol)) < 0) {
+      add("error", "negative_payout", payout._row, txnLabel(payout),
+          "Payout " + key + " is negative: " +
+          moneyStr(decNeg(deposit), payout._currency) +
+          " is pulled back from the bank instead of deposited",
+          "Refunds and disputes exceeded sales in this " +
+          "payout. Book it as a bank debit and check the " +
+          "dispute and refund rows driving it.");
+    }
+    if (members.length &&
+        decCmp(decAbs(decSub(memberNet, deposit)), tol) > 0) {
+      add("error", "payout_total_mismatch", payout._row,
+          txnLabel(payout),
+          "Payout " + key + " deposits " +
+          moneyStr(deposit, payout._currency) + " but its " +
+          members.length + " assigned row(s) net to " +
+          moneyStr(memberNet, payout._currency) + " (off by " +
+          moneyStr(decSub(memberNet, deposit), payout._currency) + ")",
+          "A row is missing from the export, assigned " +
+          "to the wrong payout, or duplicated. This is " +
+          "the gap that makes the deposit not match " +
+          "revenue.");
+    }
+    if (!members.length && opts.has_payout_column) {
+      add("warning", "payout_without_rows", payout._row,
+          txnLabel(payout),
+          "Payout " + key + " has no assigned transaction rows in " +
+          "this file",
+          "The export may start mid-payout. Without its " +
+          "rows the deposit cannot be split into gross, " +
+          "fees and refunds.");
+    }
+  });
+  if (opts.has_payout_column) {
+    assigned.forEach(function (members, payoutId) {
+      if (!payoutRows.has(payoutId)) {
+        var first = members[0];
+        add("warning", "payout_row_missing", first._row, txnLabel(first),
+            members.length + " row(s) point at payout " + payoutId +
+            ", which has no payout row in this file",
+            "The payout may land after the export " +
+            "window. Confirm the deposit before booking " +
+            "these rows as received.");
+      }
+    });
+  }
+
+  var refundsByCharge = new Map();
+  rows.forEach(function (r) {
+    if (r._type !== "refund") return;
+    var chargeId = pyStrip(gv(r, "charge_id"));
+    if (!opts.has_charge_column) return;
+    if (!chargeId) {
+      add("warning", "refund_without_charge", r._row, txnLabel(r),
+          "Refund has no charge reference, so it " +
+          "cannot be checked against the original " +
+          "sale",
+          "Link the refund to its charge; an " +
+          "unlinked refund is where double refunds " +
+          "hide.");
+    } else if (!charges.has(chargeId)) {
+      add("warning", "refund_without_charge", r._row, txnLabel(r),
+          "Refund points at charge " + chargeId + ", which is " +
+          "not in this file",
+          "The charge may sit in an earlier " +
+          "export. Confirm the refund does not " +
+          "exceed it.");
+    } else {
+      if (!refundsByCharge.has(chargeId)) refundsByCharge.set(chargeId, []);
+      refundsByCharge.get(chargeId).push(r);
+    }
+  });
+  refundsByCharge.forEach(function (refunds, chargeId) {
+    var charge = charges.get(chargeId);
+    if (charge._amount === null) return;
+    var refunded = sumDec(refunds.filter(function (r) {
+      return r._amount !== null;
+    }).map(function (r) { return decAbs(r._amount); }), decZero(0));
+    if (decCmp(decSub(refunded, charge._amount), tol) > 0) {
+      var last = refunds[refunds.length - 1];
+      add("error", "refund_exceeds_charge", last._row, txnLabel(last),
+          "Refunds against charge " + chargeId + " total " +
+          moneyStr(refunded, charge._currency) + ", more " +
+          "than the original charge " +
+          moneyStr(charge._amount, charge._currency),
+          "Partial refunds were probably issued twice, " +
+          "or a refund belongs to a different charge. " +
+          "Stripe normally blocks this, so check for a " +
+          "manual adjustment or an edited export.");
+    }
+  });
+
+  if (opts.has_charge_column) {
+    rows.forEach(function (r) {
+      if (r._type !== "dispute") return;
+      var chargeId = pyStrip(gv(r, "charge_id"));
+      if (!chargeId) {
+        add("warning", "dispute_without_charge", r._row, txnLabel(r),
+            "Dispute has no charge reference",
+            "Link the dispute to its charge so the " +
+            "withdrawal can be matched to the sale and " +
+            "the evidence deadline tracked.");
+      } else if (!charges.has(chargeId)) {
+        add("warning", "dispute_without_charge", r._row, txnLabel(r),
+            "Dispute points at charge " + chargeId + ", which is not " +
+            "in this file",
+            "The charge may sit in an earlier export. " +
+            "Confirm it exists; an unmatched dispute " +
+            "withdrawal is unexplained money out.");
+      }
+    });
+  }
+
+  return findings;
+}
+
+function counterMostCommon(items) {
+  var counts = new Map();
+  items.forEach(function (item) {
+    counts.set(item, (counts.get(item) || 0) + 1);
+  });
+  return Array.from(counts.entries())
+    .sort(function (a, b) { return b[1] - a[1]; });
+}
+function counterObject(pairs) {
+  var obj = Object.create(null);
+  pairs.forEach(function (pair) { obj[pair[0]] = pair[1]; });
+  return obj;
+}
+function bucketTotals(members) {
+  function pick(type, field, absValue) {
+    return members.filter(function (r) {
+      return Array.isArray(type) ? type.indexOf(r._type) >= 0
+                                 : r._type === type;
+    }).map(function (r) {
+      var v = decOrZero(r[field]);
+      return absValue ? decAbs(v) : v;
+    });
+  }
+  var gross = sumDec(pick("charge", "_amount", false));
+  var fees = decAdd(
+    sumDec(pick(["charge", "refund", "dispute"], "_fee", false)),
+    sumDec(pick("fee", "_net", true)));
+  var refunds = sumDec(pick("refund", "_amount", false));
+  var disputes = sumDec(pick("dispute", "_amount", false));
+  var adjustments = sumDec(pick("adjustment", "_net", false));
+  var net = sumDec(members.map(function (r) { return decOrZero(r._net); }));
+  return { gross: gross, fees: fees, refunds: refunds,
+           disputes: disputes, adjustments: adjustments, net: net };
+}
+function summarize(rows, findings, opts) {
+  var errors = findings.filter(function (f) {
+    return f.severity === "error";
+  });
+  var warnings = findings.filter(function (f) {
+    return f.severity === "warning";
+  });
+  var denom = Math.max(rows.length, 1);
+  var health = Math.max(0, 100 - Math.floor(
+    (100 * errors.length + 20 * warnings.length) / denom));
+  var unit = rows.length ? rows[0]._unit : opts.amount_unit;
+  var unitSource = rows.length ? rows[0]._unit_source : "no rows";
+  var currencies = counterMostCommon(rows.map(function (r) {
+    return r._currency || "(none)";
+  }));
+  var primary = pyStrip(opts.currency || "").toUpperCase() ||
+    (currencies.length ? currencies[0][0] : "USD");
+  var types = counterMostCommon(rows.map(function (r) {
+    return r._type || "unknown";
+  }));
+  var nonPayout = rows.filter(function (r) { return r._type !== "payout"; });
+  var primaryRows = nonPayout.filter(function (r) {
+    return r._currency === primary;
+  });
+  var totals = bucketTotals(primaryRows);
+  var payoutRowList = rows.filter(function (r) {
+    return r._type === "payout";
+  });
+  var deposits = sumDec(payoutRowList.filter(function (r) {
+    return r._net !== null && r._currency === primary;
+  }).map(function (r) { return decNeg(r._net); }), decZero(0));
+  var unassigned = nonPayout.filter(function (r) {
+    return !pyStrip(gv(r, "payout_id"));
+  });
+  var feeRate = null;
+  if (!totals.gross.neg && !decIsZero(totals.gross)) {
+    var chargeFees = sumDec(primaryRows.filter(function (r) {
+      return r._type === "charge";
+    }).map(function (r) { return decOrZero(r._fee); }));
+    feeRate = decFormatF(decQuantize(
+      decDiv28(decMul100(chargeFees), totals.gross), -2));
+  }
+
+  var assigned = new Map();
+  nonPayout.forEach(function (r) {
+    var payoutId = pyStrip(gv(r, "payout_id"));
+    if (payoutId) {
+      if (!assigned.has(payoutId)) assigned.set(payoutId, []);
+      assigned.get(payoutId).push(r);
+    }
+  });
+  var payoutByKey = new Map();
+  payoutRowList.forEach(function (r) {
+    var key = pyStrip(gv(r, "payout_id")) || pyStrip(gv(r, "id"));
+    if (!payoutByKey.has(key)) payoutByKey.set(key, r);
+  });
+  var payoutKeys = Array.from(new Set(
+    Array.from(assigned.keys()).concat(Array.from(payoutByKey.keys()))))
+    .sort(cmpPyStr);
+  var perPayout = payoutKeys.map(function (key) {
+    var members = assigned.get(key) || [];
+    var bucket = bucketTotals(members);
+    var payout = payoutByKey.get(key) || null;
+    var currency = payout ? payout._currency
+      : (members.length ? members[0]._currency : primary);
+    var deposit = payout && payout._net !== null
+      ? decNeg(payout._net) : null;
+    return {
+      payout_id: key, currency: currency, rows: members.length,
+      gross: moneyStr(bucket.gross, currency),
+      fees: moneyStr(bucket.fees, currency),
+      refunds: moneyStr(bucket.refunds, currency),
+      disputes: moneyStr(bucket.disputes, currency),
+      adjustments: moneyStr(bucket.adjustments, currency),
+      net: moneyStr(bucket.net, currency),
+      payout_amount: deposit !== null ? moneyStr(deposit, currency) : null,
+      difference: deposit !== null
+        ? moneyStr(decSub(bucket.net, deposit), currency) : null
+    };
+  });
+
+  var byMonth = new Map();
+  primaryRows.forEach(function (r) {
+    if (r._created_month !== null) {
+      if (!byMonth.has(r._created_month)) byMonth.set(r._created_month, []);
+      byMonth.get(r._created_month).push(r);
+    }
+  });
+  var perMonth = Array.from(byMonth.keys()).sort(cmpPyStr)
+    .map(function (month) {
+      var bucket = bucketTotals(byMonth.get(month));
+      return {
+        month: month, rows: byMonth.get(month).length,
+        gross: moneyStr(bucket.gross, primary),
+        fees: moneyStr(bucket.fees, primary),
+        refunds: moneyStr(bucket.refunds, primary),
+        disputes: moneyStr(bucket.disputes, primary),
+        adjustments: moneyStr(bucket.adjustments, primary),
+        net: moneyStr(bucket.net, primary)
+      };
+    });
+
+  var byCode = counterMostCommon(findings.map(function (f) { return f.code; }));
+  return {
+    transactions: rows.length,
+    errors: errors.length, warnings: warnings.length,
+    health_score: health,
+    amount_unit: unit, amount_unit_source: unitSource,
+    primary_currency: primary,
+    currencies: counterObject(currencies),
+    types: counterObject(types),
+    payouts: payoutByKey.size,
+    gross: moneyStr(totals.gross, primary),
+    fees: moneyStr(totals.fees, primary),
+    refunds: moneyStr(totals.refunds, primary),
+    disputes: moneyStr(totals.disputes, primary),
+    adjustments: moneyStr(totals.adjustments, primary),
+    net: moneyStr(totals.net, primary),
+    payout_total: moneyStr(deposits, primary),
+    effective_fee_rate_percent: feeRate,
+    unassigned_rows: unassigned.length,
+    unassigned_net: moneyStr(sumDec(unassigned.filter(function (r) {
+      return r._currency === primary;
+    }).map(function (r) { return decOrZero(r._net); }), decZero(0)),
+      primary),
+    per_payout: perPayout,
+    per_month: perMonth,
+    findings_by_code: counterObject(byCode)
+  };
+}
+
+function renderText(summary, findings, opts) {
+  var cur = summary.primary_currency;
+  var lines = [];
+  lines.push("stripe-payout-doctor " + VERSION);
+  lines.push("Transactions: " + summary.transactions);
+  lines.push("Health score: " + summary.health_score + "/100");
+  lines.push("Errors: " + summary.errors + "  Warnings: " +
+             summary.warnings);
+  lines.push("Amount unit: " + summary.amount_unit + " (" +
+             summary.amount_unit_source + ")");
+  lines.push("");
+  lines.push("Primary currency: " + cur + "  Payouts: " + summary.payouts);
+  lines.push("Gross: " + summary.gross + "  Fees: " + summary.fees +
+             "  Refunds: " + summary.refunds + "  Disputes: " +
+             summary.disputes + "  Adjustments: " + summary.adjustments);
+  lines.push("Net of rows: " + summary.net + "  Payout total: " +
+             summary.payout_total + "  Unassigned: " +
+             summary.unassigned_rows + " row(s), net " +
+             summary.unassigned_net);
+  if (summary.effective_fee_rate_percent !== null) {
+    lines.push("Effective fee rate on charges: " +
+               summary.effective_fee_rate_percent + " percent");
+  }
+  if (summary.per_payout.length) {
+    lines.push("");
+    lines.push("Per payout (" + cur + "):");
+    summary.per_payout.forEach(function (p) {
+      lines.push("  " + p.payout_id + " rows " + p.rows + " gross " +
+                 p.gross + " fees " + p.fees + " refunds " + p.refunds +
+                 " disputes " + p.disputes + " net " + p.net +
+                 " payout " +
+                 (p.payout_amount !== null ? p.payout_amount : "(none)") +
+                 " diff " +
+                 (p.difference !== null ? p.difference : "(none)"));
+    });
+  }
+  if (summary.per_month.length) {
+    lines.push("");
+    lines.push("Per month (" + cur + "):");
+    summary.per_month.forEach(function (m) {
+      lines.push("  " + m.month + " rows " + m.rows + " gross " + m.gross +
+                 " fees " + m.fees + " refunds " + m.refunds +
+                 " disputes " + m.disputes + " net " + m.net);
+    });
+  }
+  if (findings.length) {
+    lines.push("");
+    lines.push("Top fixes:");
+    Object.keys(summary.findings_by_code).slice(0, 5)
+      .forEach(function (code) {
+        lines.push("  " + code + " x" + summary.findings_by_code[code]);
+      });
+    lines.push("");
+    lines.push("Findings:");
+    var grouped = new Map();
+    findings.forEach(function (f) {
+      var gkey = f.severity + "\u0000" + f.code;
+      if (!grouped.has(gkey))
+        grouped.set(gkey, { sev: f.severity, code: f.code, group: [] });
+      grouped.get(gkey).group.push(f);
+    });
+    var groups = Array.from(grouped.values()).sort(function (a, b) {
+      var ra = a.sev === "error" ? 0 : 1;
+      var rb = b.sev === "error" ? 0 : 1;
+      if (ra !== rb) return ra - rb;
+      if (a.group.length !== b.group.length)
+        return b.group.length - a.group.length;
+      return cmpPyStr(a.code, b.code);
+    });
+    groups.forEach(function (g) {
+      lines.push("[" + g.sev.toUpperCase() + "] " + g.code + " x" +
+                 g.group.length);
+      var shown = opts.verbose ? g.group
+                               : g.group.slice(0, opts.max_examples);
+      shown.forEach(function (f) {
+        var where = f.row ? "row " + f.row : "file";
+        lines.push("  " + where + " " + f.transaction + ": " + f.message);
+        lines.push("    fix: " + f.fix);
+      });
+      if (g.group.length > shown.length) {
+        lines.push("  ... and " + (g.group.length - shown.length) +
+                   " more (use --verbose)");
+      }
+    });
+  } else {
+    lines.push("");
+    lines.push("No findings. This export reconciles.");
+  }
+  return lines.join("\n") + "\n";
+}
+function csvField(value) {
+  var s = String(value);
+  if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+function renderCsv(findings) {
+  var lines = [["severity", "code", "row", "transaction", "message", "fix"]
+    .join(",")];
+  findings.forEach(function (f) {
+    lines.push([f.severity, f.code, f.row, f.transaction, f.message, f.fix]
+      .map(csvField).join(","));
+  });
+  return lines.join("\r\n") + "\r\n";
+}
+function loadRows(inputText) {
+  var text = inputText.charCodeAt(0) === 0xFEFF
+    ? inputText.slice(1) : inputText;
+  // CPython csv raises on a bare CR inside an unquoted field when more
+  // content follows; mirror that as a fatal error.
+  var state = 0;
+  for (var ci = 0; ci < text.length; ci++) {
+    var ch = text[ci];
+    if (state === 2) {
+      if (ch === '"') state = 3;
+      continue;
+    }
+    if (state === 3) {
+      if (ch === '"') { state = 2; continue; }
+      state = 1;
+    }
+    if (ch === "\r") {
+      if (ci + 1 < text.length && text[ci + 1] !== "\n")
+        throw UsageError("could not parse CSV: new-line character seen " +
+          "in unquoted field - do you need to open the file with " +
+          "newline=''?");
+      state = 0;
+      continue;
+    }
+    if (ch === "\n" || ch === ",") { state = 0; continue; }
+    if (state === 0 && ch === '"') { state = 2; continue; }
+    state = 1;
+  }
+  var records = parseCsvRows(text);
+  records.forEach(function (r) {
+    r.forEach(function (f) {
+      if (cpLen(f) > 131072)
+        throw UsageError("could not parse CSV: field larger than " +
+                         "field limit (131072)");
+    });
+  });
+  if (!records.length) throw UsageError("file is empty");
+  var header = records[0].map(function (h) { return pyStrip(h); });
+  var lower = header.map(function (h) { return h.toLowerCase(); });
+  var colFor = {};
+  FIELD_HEADERS.forEach(function (pair) {
+    for (var i = 0; i < pair[1].length; i++) {
+      var idx = lower.indexOf(pair[1][i]);
+      if (idx >= 0) { colFor[pair[0]] = idx; break; }
+    }
+  });
+  var missing = REQUIRED_FIELDS.filter(function (f) {
+    return !(f in colFor);
+  });
+  if (missing.length) {
+    throw UsageError("missing required column(s): " + missing.join(", ") +
+      ". This does not look like a Stripe payout or balance " +
+      "transaction export.");
+  }
+  var rows = [];
+  for (var i = 1; i < records.length; i++) {
+    var cells = records[i];
+    if (!cells.some(function (c) { return pyStrip(c) !== ""; })) continue;
+    var record = { _row: i + 1,
+                   _extra_cells: Math.max(0, cells.length - header.length) };
+    Object.keys(colFor).forEach(function (field) {
+      var col = colFor[field];
+      record[field] = col < cells.length ? cells[col] : "";
+    });
+    rows.push(record);
+  }
+  return { rows: rows, colFor: colFor };
+}
+function pickOption(options, names) {
+  for (var i = 0; i < names.length; i++) {
+    if (options[names[i]] !== undefined) return options[names[i]];
+  }
+  return undefined;
+}
+function decOption(value, flag, defaultText) {
+  if (value === undefined || value === null || value === "")
+    return parseDecimalPy(defaultText);
+  var parsed = parseDecimalPy(String(value));
+  if (parsed === null) {
+    throw new Error("argument " + flag + ": invalid Decimal value: " +
+                    pyRepr(String(value)));
+  }
+  return parsed;
+}
+function intOption(value, flag, defaultValue) {
+  if (value === undefined || value === null || value === "")
+    return defaultValue;
+  var t = normalizeDigitsWs(pyStrip(String(value)));
+  if (!/^[+-]?\d(?:_?\d)*$/.test(t)) {
+    throw new Error("argument " + flag + ": invalid int value: " +
+                    pyRepr(String(value)));
+  }
+  var n = BigInt(t.replace(/_/g, ""));
+  if (n < 0n) return 0;
+  return n > 1000000n ? 1000000 : Number(n);
+}
+// window.runTool(inputText, options): inputText is the Stripe payout CSV.
+// Options mirror the CLI flags: format ("text", "json" or "csv"), json,
+// verbose, maxExamples, minFeeRate (alias maxFeeRate), toleranceCents,
+// currency and amountUnit ("auto", "cents" or "dollars"). Snake case
+// spellings of the option names are accepted too. Fatal errors return
+// a string starting with "ERROR: ".
+window.runTool = function (inputText, options) {
+  options = options || {};
+  try {
+    var format = options.format || (options.json ? "json" : "text");
+    if (["text", "json", "csv"].indexOf(format) < 0) {
+      return "ERROR: argument --format: invalid choice: " +
+        pyRepr(String(format)) +
+        " (choose from 'text', 'json', 'csv')\n";
+    }
+    var amountUnit = pickOption(options, ["amountUnit", "amount_unit"]);
+    if (amountUnit === undefined || amountUnit === null ||
+        amountUnit === "") amountUnit = "auto";
+    if (["auto", "cents", "dollars"].indexOf(amountUnit) < 0) {
+      return "ERROR: argument --amount-unit: invalid choice: " +
+        pyRepr(String(amountUnit)) +
+        " (choose from 'auto', 'cents', 'dollars')\n";
+    }
+    var minFeeRate = decOption(
+      pickOption(options, ["minFeeRate", "min_fee_rate",
+                           "maxFeeRate", "max_fee_rate"]),
+      "--min-fee-rate", "5");
+    var toleranceCents = decOption(
+      pickOption(options, ["toleranceCents", "tolerance_cents"]),
+      "--tolerance-cents", "1");
+    var maxExamples = intOption(
+      pickOption(options, ["maxExamples", "max_examples"]),
+      "--max-examples", 3);
+    var currency = pickOption(options, ["currency"]);
+    var loaded = loadRows(
+      inputText === undefined || inputText === null ? ""
+                                                    : String(inputText));
+    var opts = {
+      verbose: !!options.verbose,
+      max_examples: maxExamples,
+      min_fee_rate: minFeeRate,
+      tolerance_cents: toleranceCents,
+      currency: currency === undefined || currency === null
+        ? null : String(currency),
+      amount_unit: amountUnit,
+      has_payout_column: "payout_id" in loaded.colFor,
+      has_created_column: "created" in loaded.colFor,
+      has_status_column: "status" in loaded.colFor,
+      has_charge_column: "charge_id" in loaded.colFor
+    };
+    var findings = audit(loaded.rows, opts);
+    var summary = summarize(loaded.rows, findings, opts);
+    if (format === "json") {
+      return pyJson({
+        tool: "stripe-payout-doctor", version: VERSION,
+        summary: summary,
+        findings: findings.map(function (f) {
+          return { severity: f.severity, code: f.code, row: f.row,
+                   transaction: f.transaction, message: f.message,
+                   fix: f.fix };
+        })
+      }, 0) + "\n";
+    }
+    if (format === "csv") return renderCsv(findings);
+    return renderText(summary, findings, opts);
+  } catch (e) {
+    return "ERROR: " + e.message + "\n";
+  }
+};
+</script>
+<script>
+var SAMPLE = "id,type,created,amount,fee,net,currency,payout_id,charge_id,description,status\nch_1,charge,2026-12-01,10000,320,9680,usd,po_1,,Order 1,available\nch_2,charge,2026-12-01,5000,650,4350,usd,po_1,,Order 2,available\nre_1,refund,2026-12-02,-2000,0,-2000,usd,po_1,ch_1,Refund order 1,available\npo_1,payout,2026-12-03,-12030,0,-12030,usd,po_1,,Payout,paid\nch_1,charge,2026-12-04,9000,320,8680,usd,po_2,,Order 1 again,available\nch_3,charge,2026-12-04,8000,262,7700,eur,po_2,,Order 3,available\nre_2,refund,2026-12-05,-5000,0,-5000,usd,,ch_3,Refund order 3,available\nre_3,refund,2026-12-05,-4000,0,-4000,usd,po_2,ch_3,Second refund order 3,available\ndp_1,dispute,2026-12-06,-3000,1500,-4500,usd,,ch_missing,Dispute,available\nfee_1,fee,2026-12-06,-1200,0,-1200,usd,po_2,,Mystery fee,available\npo_2,payout,2026-12-07,-10000,0,-10000,usd,po_2,,Payout,paid\nch_4,charge,2026-12-08,2000,88,1912,usd,po_3,,Order 4,available\npo_3,payout,2026-12-09,5000,0,5000,usd,po_3,,Payout,paid\nadj_1,adjustment,2026-12-10,1500,0,1500,usd,,ch_4,Dispute won,available\nch_5,charge,2026-12-10,$50,,4800,usd,,,Order 5,available\nxx_1,mystery,2026-12-11,1000,0,1000,usd,,,Unknown row,available\n";
+var inputEl = document.getElementById("input");
+var outEl = document.getElementById("out");
+var formatEl = document.getElementById("opt-format");
+var amountUnitEl = document.getElementById("opt-amount-unit");
+var currencyEl = document.getElementById("opt-currency");
+var minFeeRateEl = document.getElementById("opt-min-fee-rate");
+var toleranceEl = document.getElementById("opt-tolerance");
+var maxEl = document.getElementById("opt-max");
+var verboseEl = document.getElementById("opt-verbose");
+var lastReport = "";
+document.getElementById("file").addEventListener("change", function (ev) {
+  var f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  var reader = new FileReader();
+  reader.onload = function () {
+    inputEl.value = String(reader.result || "");
+  };
+  reader.readAsText(f);
+});
+function runNow() {
+  var options = {
+    format: formatEl.value,
+    amountUnit: amountUnitEl.value,
+    currency: currencyEl.value === "" ? undefined : currencyEl.value,
+    minFeeRate: minFeeRateEl.value,
+    toleranceCents: toleranceEl.value,
+    maxExamples: maxEl.value,
+    verbose: verboseEl.checked
+  };
+  try {
+    lastReport = window.runTool(inputEl.value, options);
+    outEl.textContent = lastReport;
+  } catch (e) {
+    lastReport = "ERROR: " + e.message + "\n";
+    outEl.textContent = lastReport;
+  }
+}
+function loadSample() {
+  inputEl.value = SAMPLE;
+  formatEl.value = "text";
+  amountUnitEl.value = "auto";
+  currencyEl.value = "";
+  minFeeRateEl.value = "5";
+  toleranceEl.value = "1";
+  maxEl.value = "3";
+  verboseEl.checked = false;
+}
+document.getElementById("sample").addEventListener("click", function () {
+  loadSample();
+  runNow();
+});
+document.getElementById("run").addEventListener("click", runNow);
+document.getElementById("download").addEventListener("click", function () {
+  var text = lastReport || outEl.textContent;
+  var blob = new Blob([text], { type: "text/plain" });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = formatEl.value === "json" ? "stripe-payout-report.json" :
+    (formatEl.value === "csv" ? "stripe-payout-report.csv" : "stripe-payout-report.txt");
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+loadSample();
+runNow();
+</script>
+</body>
+</html>

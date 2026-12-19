@@ -967,6 +967,62 @@ def load_rows(path):
     return rows, header, col_for
 
 
+DIFF_FIELDS = ["amount", "fee", "net", "payout_id", "status"]
+
+
+def diff_exports(old_rows, new_rows):
+    """Compare two exports by transaction id.
+
+    Returns added and removed ids, changed rows (one entry per
+    changed field, with the old and new raw values) and the
+    count of shared ids that did not change. Values are compared
+    as written in each file, so both files should use the same
+    amount unit. A duplicate id keeps its last row.
+    """
+    old = {}
+    for r in old_rows:
+        old[(r.get("id") or "").strip()] = r
+    new = {}
+    for r in new_rows:
+        new[(r.get("id") or "").strip()] = r
+    added = sorted(k for k in new if k not in old)
+    removed = sorted(k for k in old if k not in new)
+    changed = []
+    unchanged = 0
+    for key in sorted(set(old) & set(new)):
+        diffs = []
+        for field in DIFF_FIELDS:
+            before = (old[key].get(field) or "").strip()
+            after = (new[key].get(field) or "").strip()
+            if before != after:
+                diffs.append({"field": field, "old": before,
+                              "new": after})
+        if diffs:
+            changed.append({"id": key, "changes": diffs})
+        else:
+            unchanged += 1
+    return {"added": added, "removed": removed,
+            "changed": changed, "unchanged": unchanged}
+
+
+def render_diff_text(diff, old_path):
+    lines = ["", "Diff against %s" % old_path,
+             "Added: %d  Removed: %d  Changed: %d  Unchanged: %d"
+             % (len(diff["added"]), len(diff["removed"]),
+                len(diff["changed"]), diff["unchanged"])]
+    for key in diff["added"]:
+        lines.append("  added    %s" % key)
+    for key in diff["removed"]:
+        lines.append("  removed  %s" % key)
+    for item in diff["changed"]:
+        for ch in item["changes"]:
+            lines.append("  changed  %s %s: %s -> %s"
+                         % (item["id"], ch["field"],
+                            ch["old"] or "(blank)",
+                            ch["new"] or "(blank)"))
+    return "\n".join(lines) + "\n"
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="stripe-payout-doctor",
@@ -1012,6 +1068,10 @@ def build_parser():
                    help="show every finding, not just examples")
     p.add_argument("--max-examples", type=int, default=3)
     p.add_argument("--out", help="write the report to this file")
+    p.add_argument("--diff", metavar="OLD_CSV",
+                   help="also compare with an older export by "
+                        "transaction id: added, removed and "
+                        "changed rows (text and json; not csv)")
     p.add_argument("--version", action="version",
                    version="stripe-payout-doctor " + VERSION)
     return p
@@ -1038,18 +1098,29 @@ def main(argv=None):
         "has_status_column": "status" in col_for,
         "has_charge_column": "charge_id" in col_for,
     }
+    diff = None
+    if args.diff:
+        try:
+            old_rows, _, _ = load_rows(args.diff)
+        except UsageError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 2
+        diff = diff_exports(old_rows, rows)
     findings = audit(rows, opts)
     summary = summarize(rows, findings, opts)
     if fmt == "json":
-        report = json.dumps(
-            {"tool": "stripe-payout-doctor", "version": VERSION,
-             "summary": summary,
-             "findings": [f.as_dict() for f in findings]},
-            indent=2) + "\n"
+        body = {"tool": "stripe-payout-doctor", "version": VERSION,
+                "summary": summary,
+                "findings": [f.as_dict() for f in findings]}
+        if diff is not None:
+            body["diff"] = diff
+        report = json.dumps(body, indent=2) + "\n"
     elif fmt == "csv":
         report = render_csv(findings)
     else:
         report = render_text(summary, findings, opts)
+        if diff is not None:
+            report += render_diff_text(diff, args.diff)
     if args.out:
         try:
             with open(args.out, "w", encoding="utf-8") as fh:

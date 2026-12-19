@@ -72,6 +72,9 @@ python3 stripe_payout_doctor.py export.csv --min-fee-rate 4 --currency usd
 # Machine-readable findings for a fixing spreadsheet
 python3 stripe_payout_doctor.py export.csv --format csv --out findings.csv
 python3 stripe_payout_doctor.py export.csv --json
+
+# What changed since last week's export
+python3 stripe_payout_doctor.py export.csv --diff last-week.csv
 ```
 
 | Flag | Default | Meaning |
@@ -89,6 +92,7 @@ python3 stripe_payout_doctor.py export.csv --json
 | `--verbose` | off | Show every finding, not just examples |
 | `--max-examples N` | `3` | Example findings per check code in text mode |
 | `--out FILE` | stdout | Write the report to a file |
+| `--diff OLD_CSV` | off | Compare with an older export by transaction id: added, removed and changed rows (text and json; csv is unchanged) |
 
 Exit codes: 0 clean at the fail level, 1 findings at or
 above the fail level, 2 file or usage error (missing

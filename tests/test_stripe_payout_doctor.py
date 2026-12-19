@@ -872,5 +872,61 @@ class TestSamplesAndCli(unittest.TestCase):
         self.assertNotIn("more (use --verbose)", out)
 
 
+class TestDiffMode(unittest.TestCase):
+    def _files(self, old_rows, new_rows):
+        old = write_csv(old_rows)
+        new = write_csv(new_rows)
+        self.addCleanup(os.unlink, old)
+        self.addCleanup(os.unlink, new)
+        return old, new
+
+    def test_added_removed_changed_unchanged(self):
+        old = [base_row(id="ch_1"), base_row(id="ch_2"),
+               base_row(id="ch_3", net="50.00")]
+        new = [base_row(id="ch_1"), base_row(id="ch_3", net="48.00"),
+               base_row(id="ch_4")]
+        result = doc.diff_exports(
+            doc.load_rows(write_csv(old))[0],
+            doc.load_rows(write_csv(new))[0])
+        self.assertEqual(result["added"], ["ch_4"])
+        self.assertEqual(result["removed"], ["ch_2"])
+        self.assertEqual(result["unchanged"], 1)
+        self.assertEqual(result["changed"], [{
+            "id": "ch_3",
+            "changes": [{"field": "net", "old": "50.00",
+                         "new": "48.00"}]}])
+
+    def test_changed_payout_and_status_reported(self):
+        old = [base_row(id="ch_1", payout_id="po_1",
+                        status="available")]
+        new = [base_row(id="ch_1", payout_id="", status="pending")]
+        result = doc.diff_exports(
+            doc.load_rows(write_csv(old))[0],
+            doc.load_rows(write_csv(new))[0])
+        fields = [c["field"] for c in result["changed"][0]["changes"]]
+        self.assertEqual(fields, ["payout_id", "status"])
+
+    def test_json_gains_diff_block_only_with_flag(self):
+        old, new = self._files([base_row(id="ch_1")],
+                               [base_row(id="ch_1"),
+                                base_row(id="ch_2")])
+        code, out, _ = run_main([new, "--json", "--diff", old])
+        body = json.loads(out)
+        self.assertEqual(body["diff"]["added"], ["ch_2"])
+        self.assertEqual(body["diff"]["unchanged"], 1)
+        code, out, _ = run_main([new, "--json"])
+        self.assertNotIn("diff", json.loads(out))
+
+    def test_text_diff_section_and_missing_old_file(self):
+        old, new = self._files([base_row(id="ch_1")],
+                               [base_row(id="ch_1", net="10.00")])
+        code, out, _ = run_main([new, "--diff", old])
+        self.assertIn("Diff against", out)
+        self.assertIn("changed  ch_1 net:", out)
+        code, _, err = run_main([new, "--diff", "/no/such.csv"])
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read", err)
+
+
 if __name__ == "__main__":
     unittest.main()
